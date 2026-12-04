@@ -1,24 +1,53 @@
 
-CREATE PROCEDURE full_load_sales()
+CREATE OR REPLACE PROCEDURE full_load_sales()
 LANGUAGE plpgsql
 AS $$
+DECLARE
+    v_rows_loaded INTEGER := 0;
+    v_error_message TEXT;
 BEGIN
-    DELETE FROM staging_sales;
+    BEGIN
+        DELETE FROM staging_sales;
 
-    INSERT INTO staging_sales
-        (sale_id, product_name, quantity, price, sale_date)
-    SELECT
-        sale_id,
-        product_name,
-        quantity,
-        price,
-        sale_date
-    FROM landing_sales;
+        INSERT INTO staging_sales
+            (sale_id, product_name, quantity, price, sale_date)
+        SELECT
+            sale_id,
+            product_name,
+            quantity,
+            price,
+            sale_date
+        FROM landing_sales;
+
+        GET DIAGNOSTICS v_rows_loaded = ROW_COUNT;
+
+    EXCEPTION WHEN OTHERS THEN
+        GET STACKED DIAGNOSTICS
+            v_error_message = MESSAGE_TEXT;
+
+        INSERT INTO audit_log
+            (procedure_name, execution_status,
+             rows_loaded, error_message)
+        VALUES
+            ('full_load_sales', 'FAILED',
+             0, v_error_message);
+
+        RAISE NOTICE 'Full Load failed: %',
+            v_error_message;
+        RETURN;
+    END;
+
+    INSERT INTO audit_log
+        (procedure_name, execution_status,
+         rows_loaded, error_message)
+    VALUES
+        ('full_load_sales', 'SUCCESS',
+         v_rows_loaded, NULL);
 END;
 $$;
 
-SELECT *
-FROM staging_sales
-ORDER BY sale_id;
+CALL full_load_sales();
 
-SELECT current_database();
+SELECT *
+FROM audit_log
+ORDER BY audit_id DESC;
