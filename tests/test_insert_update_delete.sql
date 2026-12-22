@@ -1,7 +1,7 @@
 
 -- ============================================
 -- INSERT, UPDATE, DELETE - Integration Test
--- Database: internship_db
+-- Run ONLY in internship_setup_test
 -- ============================================
 
 -- Prerequisites:
@@ -11,7 +11,13 @@
 -- Execute the entire script in order.
 
 BEGIN;
-
+DO $$
+BEGIN
+    IF current_database() <> 'internship_setup_test' THEN
+        RAISE EXCEPTION 'Wrong database: %. Run only in internship_setup_test.', current_database();
+    END IF;
+END;
+$$;
 -- 1. INSERT TEST
 -- Create a temporary test sale in landing.
 
