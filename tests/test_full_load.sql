@@ -4,6 +4,14 @@
 
 BEGIN;
 
+DO $$
+BEGIN
+    IF current_database() <> 'internship_setup_test' THEN
+        RAISE EXCEPTION 'Wrong database: %. Run only in internship_setup_test.', current_database();
+    END IF;
+END;
+$$;
+
 -- Prepare test data
 TRUNCATE TABLE staging_sales, landing_sales;
 
@@ -62,4 +70,7 @@ SELECT 'PASS' AS test_result,
 
 -- Restore database to its previous state
 ROLLBACK;
+
+
+
 
