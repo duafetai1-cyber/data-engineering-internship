@@ -51,3 +51,11 @@ CREATE TABLE public.audit_log (
     error_message TEXT,
     execution_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
+
+
+-- 5. SEED ROW
+-- The incremental load needs a starting version.
+-- Version 0 means "nothing processed yet", so the first run loads everything.
+INSERT INTO public.load_config (process_name, last_processed_version)
+VALUES ('incremental_sales', 0)
+ON CONFLICT (process_name) DO NOTHING;
