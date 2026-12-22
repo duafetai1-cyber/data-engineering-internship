@@ -4,7 +4,13 @@
 -- ============================================
 
 BEGIN;
-
+DO $$
+BEGIN
+    IF current_database() <> 'internship_setup_test' THEN
+        RAISE EXCEPTION 'Wrong database: %. Run only in internship_setup_test.', current_database();
+    END IF;
+END;
+$$;
 -- Prepare clean test data
 TRUNCATE TABLE landing_sales, staging_sales, audit_log;
 
