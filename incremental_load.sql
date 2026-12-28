@@ -1,82 +1,59 @@
-CREATE OR REPLACE PROCEDURE incremental_load_sales()
+-- INCREMENTAL LOAD (dynamic): loads only the rows of the source table whose
+-- version is newer than the last processed version saved in load_config.
+-- Changed rows are updated, new rows are inserted.
+-- Parameters (all have defaults):
+--   p_source  = source table, p_target = target table,
+--   p_schema  = schema of both tables, p_key = key column,
+--   p_process = process_name of the row in load_config,
+--   p_version = version column in the source table.
+-- Column names are read from information_schema.columns of the target table.
+-- Writes SUCCESS or FAILED to audit_log.
+
+-- The old version had no parameters. Drop it, otherwise two versions
+-- exist side by side and the call fails with "procedure is not unique".
+DROP PROCEDURE IF EXISTS incremental_load_sales();
+
+CREATE OR REPLACE PROCEDURE incremental_load_sales(
+    p_source  TEXT DEFAULT 'landing_sales',
+    p_target  TEXT DEFAULT 'staging_sales',
+    p_schema  TEXT DEFAULT 'public',
+    p_key     TEXT DEFAULT 'sale_id',
+    p_process TEXT DEFAULT 'incremental_sales',
+    p_version TEXT DEFAULT 'change_version'
+)
 LANGUAGE plpgsql
 AS $$
 DECLARE
-    v_last_version INTEGER;
-    v_new_version INTEGER;
-    v_rows_updated INTEGER := 0;
-    v_rows_inserted INTEGER := 0;
-    v_error_message TEXT;
+    v_columns        TEXT;
+    v_source_columns TEXT;
+    v_set_list       TEXT;
+    v_last_version   INTEGER;
+    v_new_version    INTEGER;
+    v_rows_updated   INTEGER := 0;
+    v_rows_inserted  INTEGER := 0;
+    v_error_message  TEXT;
 BEGIN
     BEGIN
+        -- Column lists of the target table
+        SELECT string_agg(quote_ident(column_name), ', ' ORDER BY ordinal_position),
+               string_agg('l.' || quote_ident(column_name), ', ' ORDER BY ordinal_position),
+               string_agg(quote_ident(column_name) || ' = l.' || quote_ident(column_name),
+                          ', ' ORDER BY ordinal_position)
+                   FILTER (WHERE column_name <> p_key)
+        INTO v_columns, v_source_columns, v_set_list
+        FROM information_schema.columns
+        WHERE table_schema = p_schema
+          AND table_name = p_target;
+
+        IF v_columns IS NULL THEN
+            RAISE EXCEPTION 'Target table %.% not found', p_schema, p_target;
+        END IF;
+
         -- Read and lock the last processed version
         SELECT last_processed_version
         INTO STRICT v_last_version
         FROM load_config
-        WHERE process_name = 'incremental_sales'
+        WHERE process_name = p_process
         FOR UPDATE;
 
-        -- Find the newest available version
-        SELECT COALESCE(MAX(change_version), v_last_version)
-        INTO v_new_version
-        FROM landing_sales;
-
-        -- Update existing changed sales
-        UPDATE staging_sales AS s
-        SET product_name = l.product_name,
-            quantity = l.quantity,
-            price = l.price,
-            sale_date = l.sale_date
-        FROM landing_sales AS l
-        WHERE s.sale_id = l.sale_id
-          AND l.change_version > v_last_version
-          AND l.change_version <= v_new_version;
-
-        GET DIAGNOSTICS v_rows_updated = ROW_COUNT;
-
-        -- Insert new sales
-        INSERT INTO staging_sales
-            (sale_id, product_name, quantity, price, sale_date)
-        SELECT l.sale_id, l.product_name, l.quantity,
-               l.price, l.sale_date
-        FROM landing_sales AS l
-        WHERE l.change_version > v_last_version
-          AND l.change_version <= v_new_version
-          AND NOT EXISTS (
-              SELECT 1
-              FROM staging_sales AS s
-              WHERE s.sale_id = l.sale_id
-          );
-
-        GET DIAGNOSTICS v_rows_inserted = ROW_COUNT;
-
-        -- Save the last successfully processed version
-        UPDATE load_config
-        SET last_processed_version =
-            GREATEST(v_last_version, v_new_version)
-        WHERE process_name = 'incremental_sales';
-
-    EXCEPTION WHEN OTHERS THEN
-        GET STACKED DIAGNOSTICS
-            v_error_message = MESSAGE_TEXT;
-
-        INSERT INTO audit_log
-            (procedure_name, execution_status,
-             rows_loaded, error_message)
-        VALUES
-            ('incremental_load_sales', 'FAILED',
-             0, v_error_message);
-
-        RAISE NOTICE 'Incremental load failed: %',
-            v_error_message;
-        RETURN;
-    END;
-
-    INSERT INTO audit_log
-        (procedure_name, execution_status,
-         rows_loaded, error_message)
-    VALUES
-        ('incremental_load_sales', 'SUCCESS',
-         v_rows_updated + v_rows_inserted, NULL);
-END;
-$$;
+        -- Find the newest available version in the source table
