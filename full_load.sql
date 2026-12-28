@@ -11,6 +11,7 @@ DECLARE
     v_columns TEXT;
     v_rows_loaded INTEGER := 0;
     v_error_message TEXT;
+    v_sqlstate      TEXT;
 BEGIN
     BEGIN
         -- Get the column names from the target table
@@ -35,20 +36,14 @@ BEGIN
         GET DIAGNOSTICS v_rows_loaded = ROW_COUNT;
 
     EXCEPTION WHEN OTHERS THEN
-        GET STACKED DIAGNOSTICS v_error_message = MESSAGE_TEXT;
-
-        INSERT INTO audit_log
-            (procedure_name, execution_status, rows_loaded, error_message)
-        VALUES
-            ('full_load_sales', 'FAILED', 0, v_error_message);
-
-        RAISE NOTICE 'Full Load failed: %', v_error_message;
-        RETURN;
+        -- Only remember the error here. Everything done inside this block
+        -- is rolled back, so the audit row must be written outside of it.
+        GET STACKED DIAGNOSTICS v_error_message = MESSAGE_TEXT,
+                                v_sqlstate = RETURNED_SQLSTATE;
     END;
 
-    INSERT INTO audit_log
-        (procedure_name, execution_status, rows_loaded, error_message)
-    VALUES
-        ('full_load_sales', 'SUCCESS', v_rows_loaded, NULL);
-END;
-$$;
+    -- Failure: log it, save the log row with COMMIT, then raise the error
+    -- so that the caller can see that the run failed.
+    IF v_error_message IS NOT NULL THEN
+        INSERT INTO audit_log
+            (procedure_name, execution_status,
