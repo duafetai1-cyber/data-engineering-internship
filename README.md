@@ -1,44 +1,84 @@
-# Data Engineering Internship – Phase 1
+# Data Engineering Internship - Phase 1
 
-## SQL Data Warehouse Load Methods
+SQL data warehouse load methods implemented as PostgreSQL stored procedures (PL/pgSQL).
+All procedures are dynamic: source table, target table and schema are parameters with defaults,
+and the column list is read from the target table. The key column is a parameter where it is needed.
 
-This project demonstrates five SQL data loading methods implemented using PostgreSQL and PL/pgSQL.
+## Databases
 
-### Database
-- Database: `internship_db`
-- Source table: `landing_sales`
-- Target table: `staging_sales`
-- Configuration table: `load_config`
-- Audit table: `audit_log`
+- `internship_db` - main database for the project.
+- `internship_setup_test` - clean database where the setup and all tests are run.
+  Every test checks the database name and refuses to run anywhere else.
 
-### Stored Procedures
+## Tables
 
-1. **Full Load (`full_load_sales`)**
-   Replaces the target dataset with all records from Landing.
+| Table | Purpose |
+|---|---|
+| `landing_sales` | Source table (columns: sale_id, product_name, quantity, price, sale_date, change_version) |
+| `staging_sales` | Target table |
+| `load_config` | Stores the last processed `change_version` per process (used by Incremental Load) |
+| `audit_log` | One row per procedure run: name, status (SUCCESS or FAILED), rows loaded, error message |
 
-2. **Upsert (`upsert_sales`)**
-   Updates existing records and inserts missing records using JOIN logic.
+## Setup order
 
-3. **Append (`append_sales`)**
-   Inserts missing records without updating or deleting existing records.
+Run the files in this order, in the same database:
 
-4. **Insert, Update, Delete (`insert_update_delete_sales`)**
-   Synchronizes Staging with a complete Landing snapshot, including deletions.
+1. **DDL** - `ddl/01_create_tables.sql` creates the tables and the seed row in `load_config`.
+   (`ddl/02_change_version_notes.md` explains the `change_version` column.)
+2. **Procedures** - run each file once:
+   `full_load.sql`, `append.sql`, `upsert.sql`, `insert_update_delete.sql`, `incremental_load.sql`.
+3. **Tests** - run every file in `tests/` (see "Running the tests").
 
-5. **Incremental Load (`incremental_load_sales`)**
-   Uses `change_version` and `load_config` to process new and modified records.
+`audit_logging.sql` only contains a useful query for reading the audit log.
 
-### Auditing and Error Handling
+## Stored procedures and parameters
 
-Stored procedures use the `audit_log` table to record execution status, affected row counts, and error messages.
+All parameters have defaults, so `CALL procedure_name();` works for the standard tables.
 
-### Git Version Control
+| Procedure | What it does | Parameters (defaults) |
+|---|---|---|
+| `full_load_sales` | Deletes the target and reloads it with all source rows | `p_source` ('landing_sales'), `p_target` ('staging_sales'), `p_schema` ('public') |
+| `append_sales` | Inserts source rows that are missing in the target | `p_source`, `p_target`, `p_schema`, `p_key` ('sale_id') |
+| `upsert_sales` | Updates existing rows and inserts missing rows | `p_source`, `p_target`, `p_schema`, `p_key` |
+| `insert_update_delete_sales` | Makes the target match the source: insert, update and delete | `p_source`, `p_target`, `p_schema`, `p_key` |
+| `incremental_load_sales` | Processes only rows with a newer `change_version` than the last run | `p_source`, `p_target`, `p_schema`, `p_key`, `p_process` ('incremental_sales'), `p_version` ('change_version') |
 
-- Each stored procedure has its own SQL file.
-- Changes are tracked using Git commits.
-- Five method-specific branches were created.
-- Initial development occurred on `main`; method branches were organized afterward.
+Example with another pair of tables:
 
-### Testing
+```sql
+CALL upsert_sales(p_source => 'test_source_sales', p_target => 'test_target_sales');
+```
 
-Procedures were tested in DBeaver using sample sales data. Incremental Load was verified by processing version 4 after version 3. Audit records were checked for successful execution.
+Guard: `insert_update_delete_sales` stops with an error if the source table is empty,
+so it never deletes everything in the target. The failure is written to `audit_log`.
+
+## Auditing and error handling
+
+Every procedure writes one row to `audit_log` per run (SUCCESS or FAILED, with row count and error message).
+If something fails, the work of that run is rolled back and a FAILED row is written.
+
+## Running the tests
+
+1. Open DBeaver and connect to the database `internship_setup_test`
+   (the toolbar must show `public@internship_setup_test`).
+2. Open a file from `tests/` in a SQL script and run the whole script (Option+X on Mac, Alt+X on Windows).
+3. Open the Output panel. A passing test prints `PASS: ...`. A failing test stops with `FAIL: ...`.
+   (`test_incremental_load.sql` shows its result as a PASS row in the result tab.)
+
+Each test runs inside `BEGIN; ... ROLLBACK;`, so it leaves no data behind.
+
+| Test file | What it checks |
+|---|---|
+| `test_full_load.sql` | Full Load |
+| `test_append.sql` | Append |
+| `test_upsert.sql` | Upsert |
+| `test_insert_update_delete.sql` | Insert, update, delete, and the empty-source guard |
+| `test_incremental_load.sql` | Incremental Load (repeatable) |
+| `test_different_tables.sql` | A procedure called with a different pair of tables |
+
+## Branch and pull request workflow
+
+1. Update `main` and create a new branch for one change, for example `phase1/dynamic-append`.
+2. Make the change and commit it on that branch with a clear message.
+3. Open a pull request into `main` with a short title and merge it.
+4. Start the next change from the updated `main` (one branch per change).
