@@ -1,6 +1,8 @@
 -- INSERT / UPDATE / DELETE (dynamic): makes the target table match the source table.
 -- Rows missing in the target are inserted, rows that exist are updated,
 -- and rows that are no longer in the source are deleted from the target.
+-- Guard: if the source table is empty, nothing is changed. Otherwise the
+-- delete step would wipe the whole target table.
 -- Parameters (all have defaults):
 --   p_source = source table, p_target = target table,
 --   p_schema = schema of both tables, p_key = key column.
@@ -23,6 +25,7 @@ DECLARE
     v_columns        TEXT;
     v_source_columns TEXT;
     v_set_list       TEXT;
+    v_source_count   BIGINT;
     v_updated        INTEGER := 0;
     v_inserted       INTEGER := 0;
     v_deleted        INTEGER := 0;
@@ -42,6 +45,15 @@ BEGIN
 
         IF v_columns IS NULL THEN
             RAISE EXCEPTION 'Target table %.% not found', p_schema, p_target;
+        END IF;
+
+        -- 0. Guard: stop if the source table is empty
+        EXECUTE format('SELECT COUNT(*) FROM %I.%I', p_schema, p_source)
+        INTO v_source_count;
+
+        IF v_source_count = 0 THEN
+            RAISE EXCEPTION 'Source table %.% is empty - nothing was changed',
+                p_schema, p_source;
         END IF;
 
         -- 1. Update existing rows
