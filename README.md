@@ -50,12 +50,25 @@ CALL upsert_sales(p_source => 'test_source_sales', p_target => 'test_target_sale
 ```
 
 Guard: `insert_update_delete_sales` stops with an error if the source table is empty,
-so it never deletes everything in the target. The failure is written to `audit_log`.
+so it never deletes everything in the target. The failure is written to `audit_log`
+and the error is raised to the caller.
 
 ## Auditing and error handling
 
 Every procedure writes one row to `audit_log` per run (SUCCESS or FAILED, with row count and error message).
-If something fails, the work of that run is rolled back and a FAILED row is written.
+
+If something fails:
+
+1. The work of that run is rolled back (the exception block undoes it).
+2. A FAILED row is written to `audit_log` and saved with `COMMIT`.
+3. The original error is raised again with its original error code, so the caller sees that the run failed.
+
+Only the failure path uses `COMMIT`. The success path has no `COMMIT`.
+
+Trade-off: because of this `COMMIT`, the procedures must be called as a top-level `CALL` statement.
+If a caller wraps the call in an open transaction (for example `BEGIN; CALL ...; ROLLBACK;`,
+a `DO` block, or DBeaver in manual commit mode), the procedure fails with
+`invalid transaction termination`.
 
 ## Running the tests
 
@@ -65,7 +78,7 @@ If something fails, the work of that run is rolled back and a FAILED row is writ
 3. Open the Output panel. A passing test prints `PASS: ...`. A failing test stops with `FAIL: ...`.
    (`test_incremental_load.sql` shows its result as a PASS row in the result tab.)
 
-Each test runs inside `BEGIN; ... ROLLBACK;`, so it leaves no data behind.
+Each success test runs inside `BEGIN; ... ROLLBACK;`, so it leaves no data behind.
 
 | Test file | What it checks |
 |---|---|

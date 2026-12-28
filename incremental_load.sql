@@ -32,6 +32,7 @@ DECLARE
     v_rows_updated   INTEGER := 0;
     v_rows_inserted  INTEGER := 0;
     v_error_message  TEXT;
+    v_sqlstate      TEXT;
 BEGIN
     BEGIN
         -- Column lists of the target table
@@ -57,3 +58,84 @@ BEGIN
         FOR UPDATE;
 
         -- Find the newest available version in the source table
+        EXECUTE format(
+            'SELECT COALESCE(MAX(%I), $1) FROM %I.%I',
+            p_version, p_schema, p_source
+        )
+        INTO v_new_version
+        USING v_last_version;
+
+        -- Step 1: update existing rows that changed
+        IF v_set_list IS NOT NULL THEN
+            EXECUTE format(
+                'UPDATE %I.%I AS s
+                 SET %s
+                 FROM %I.%I AS l
+                 WHERE s.%I = l.%I
+                   AND l.%I > $1
+                   AND l.%I <= $2',
+                p_schema, p_target,
+                v_set_list,
+                p_schema, p_source,
+                p_key, p_key,
+                p_version, p_version
+            )
+            USING v_last_version, v_new_version;
+
+            GET DIAGNOSTICS v_rows_updated = ROW_COUNT;
+        END IF;
+
+        -- Step 2: insert new rows
+        EXECUTE format(
+            'INSERT INTO %I.%I (%s)
+             SELECT %s
+             FROM %I.%I AS l
+             WHERE l.%I > $1
+               AND l.%I <= $2
+               AND NOT EXISTS (
+                   SELECT 1
+                   FROM %I.%I AS s
+                   WHERE s.%I = l.%I
+               )',
+            p_schema, p_target, v_columns,
+            v_source_columns,
+            p_schema, p_source,
+            p_version, p_version,
+            p_schema, p_target,
+            p_key, p_key
+        )
+        USING v_last_version, v_new_version;
+
+        GET DIAGNOSTICS v_rows_inserted = ROW_COUNT;
+
+        -- Save the last successfully processed version
+        UPDATE load_config
+        SET last_processed_version = GREATEST(v_last_version, v_new_version)
+        WHERE process_name = p_process;
+
+    EXCEPTION WHEN OTHERS THEN
+        -- Only remember the error here. Everything done inside this block
+        -- is rolled back, so the audit row must be written outside of it.
+        GET STACKED DIAGNOSTICS v_error_message = MESSAGE_TEXT,
+                                v_sqlstate = RETURNED_SQLSTATE;
+    END;
+
+    -- Failure: log it, save the log row with COMMIT, then raise the error
+    -- so that the caller can see that the run failed.
+    IF v_error_message IS NOT NULL THEN
+        INSERT INTO audit_log
+            (procedure_name, execution_status, rows_loaded, error_message)
+        VALUES
+            ('incremental_load_sales', 'FAILED', 0, v_error_message);
+
+        COMMIT;
+
+        RAISE EXCEPTION '%', v_error_message USING ERRCODE = v_sqlstate;
+    END IF;
+
+    INSERT INTO audit_log
+        (procedure_name, execution_status, rows_loaded, error_message)
+    VALUES
+        ('incremental_load_sales', 'SUCCESS', v_rows_updated + v_rows_inserted, NULL);
+END;
+$$;
