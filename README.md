@@ -74,20 +74,29 @@ a `DO` block, or DBeaver in manual commit mode), the procedure fails with
 
 1. Open DBeaver and connect to the database `internship_setup_test`
    (the toolbar must show `public@internship_setup_test`).
-2. Open a file from `tests/` in a SQL script and run the whole script (Option+X on Mac, Alt+X on Windows).
+2. Open a file from `tests/` in a SQL script and run the whole script in script mode
+   (Option+X on Mac, Alt+X on Windows). Do not use Cmd+Enter on a whole file: it sends the
+   file as one statement.
 3. Open the Output panel. A passing test prints `PASS: ...`. A failing test stops with `FAIL: ...`.
    (`test_incremental_load.sql` shows its result as a PASS row in the result tab.)
 
 Each success test runs inside `BEGIN; ... ROLLBACK;`, so it leaves no data behind.
+
+Failure tests (`test_failure.sql` and Part 2 of `test_insert_update_delete.sql`) call a procedure
+that fails on purpose. They cannot run inside `BEGIN ... ROLLBACK`, because the procedure commits
+its FAILED audit row. The `CALL` runs as a normal statement and DBeaver shows an error dialog on it:
+click **Skip** (not "Skip all"). The test then checks that exactly one FAILED row exists with the
+expected message and deletes it, so nothing stays behind.
 
 | Test file | What it checks |
 |---|---|
 | `test_full_load.sql` | Full Load |
 | `test_append.sql` | Append |
 | `test_upsert.sql` | Upsert |
-| `test_insert_update_delete.sql` | Insert, update, delete, and the empty-source guard |
+| `test_insert_update_delete.sql` | Insert, update, delete (Part 1) and the empty-source guard (Part 2) |
 | `test_incremental_load.sql` | Incremental Load (repeatable) |
 | `test_different_tables.sql` | A procedure called with a different pair of tables |
+| `test_failure.sql` | A call with a wrong table name: error is raised and one FAILED row is logged |
 
 ## Branch and pull request workflow
 
